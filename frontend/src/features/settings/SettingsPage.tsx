@@ -4,6 +4,7 @@ import { useAuth } from "../../app/AuthProvider"
 import { useToast } from "../../app/ToastProvider"
 import { ErrorState, Skeleton } from "../../components/feedback/States"
 import { PreferencesForm } from "../../components/profile/PreferencesForm"
+import { PasswordSettings } from "../../components/settings/PasswordSettings"
 import { Button } from "../../components/ui/Button"
 import { Field } from "../../components/ui/Field"
 import { Icon } from "../../components/ui/Icon"
@@ -12,13 +13,14 @@ import { normalizeError } from "../../lib/errors"
 import { api } from "../../services/api"
 import type { IconName, NotificationSettings, Preferences } from "../../types"
 
-type TabKey = "Account" | "Search settings" | "Notifications" | "Privacy"
+type TabKey = "Account" | "Password" | "Search settings" | "Notifications" | "Privacy"
 
 const TABS: Array<[TabKey, IconName]> = [
   ["Account", "grid"],
+  ["Password", "shield"],
   ["Search settings", "search"],
   ["Notifications", "bell"],
-  ["Privacy", "shield"],
+  ["Privacy", "lock"],
 ]
 
 function ToggleRow({
@@ -64,8 +66,6 @@ export function SettingsPage() {
 
   const [fullName, setFullName] = useState(user?.fullName ?? "")
   const [email, setEmail] = useState(user?.email ?? "")
-  const [currentPassword, setCurrentPassword] = useState("")
-  const [newPassword, setNewPassword] = useState("")
   const [savingAccount, setSavingAccount] = useState(false)
 
   const notifications = useAsync((signal) => api.settings.notifications({ signal }), [])
@@ -93,11 +93,7 @@ export function SettingsPage() {
       await updateAccount({
         fullName: fullName.trim(),
         email: email.trim(),
-        currentPassword: currentPassword || undefined,
-        newPassword: newPassword || undefined,
       })
-      setCurrentPassword("")
-      setNewPassword("")
       toast.success("Account updated.")
     } catch (caught) {
       toast.error(normalizeError(caught).displayMessage)
@@ -175,7 +171,7 @@ export function SettingsPage() {
             <>
               <div className="settings-head">
                 <h2>Account details</h2>
-                <p>Update your personal information and password.</p>
+                <p>Update your personal information.</p>
               </div>
               <div className="form-grid">
                 <Field label="Full name" value={fullName} onChange={setFullName} autoComplete="name" />
@@ -187,28 +183,19 @@ export function SettingsPage() {
                   autoComplete="email"
                 />
               </div>
-              <hr />
-              <h3>Change password</h3>
-              <div className="form-grid">
-                <Field
-                  label="Current password"
-                  type="password"
-                  placeholder="••••••••"
-                  value={currentPassword}
-                  onChange={setCurrentPassword}
-                  autoComplete="current-password"
-                />
-                <Field
-                  label="New password"
-                  type="password"
-                  placeholder="At least 8 characters"
-                  value={newPassword}
-                  onChange={setNewPassword}
-                  autoComplete="new-password"
-                />
-              </div>
               <Button onClick={() => void saveAccount()} disabled={savingAccount}>
                 {savingAccount ? "Saving…" : "Save changes"}
+              </Button>
+
+              <hr />
+
+              <h3>Password</h3>
+              <p className="hint">
+                Your password is managed separately, because changing it signs you out on every
+                other device.
+              </p>
+              <Button kind="secondary" onClick={() => setTab("Password")} icon="shield">
+                Change password
               </Button>
 
               <hr />
@@ -225,6 +212,8 @@ export function SettingsPage() {
               </Button>
             </>
           )}
+
+          {tab === "Password" && <PasswordSettings />}
 
           {tab === "Search settings" && (
             <>

@@ -339,35 +339,187 @@ class AuthTests(APITestCase):
         reuse = self.client.post(reverse("auth-refresh"), {"refresh": refresh}, format="json")
         self.assertEqual(reuse.status_code, status.HTTP_401_UNAUTHORIZED)
 
-    def test_update_account_changes_name_and_password(self):
+    def test_update_account_changes_name(self):
         user = User.objects.create_user(email="patch@example.com", password=VALID_PASSWORD)
         self.client.force_authenticate(user)
 
-        response = self.client.patch(
-            reverse("auth-me"),
-            {
-                "fullName": "New Name",
-                "currentPassword": VALID_PASSWORD,
-                "newPassword": "brand-new-pass-456",
-            },
-            format="json",
-        )
+        response = self.client.patch(reverse("auth-me"), {"fullName": "New Name"}, format="json")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
 
         user.refresh_from_db()
         self.assertEqual(user.full_name, "New Name")
-        self.assertTrue(user.check_password("brand-new-pass-456"))
+        # An account-detail edit must not touch the password.
+        self.assertTrue(user.check_password(VALID_PASSWORD))
 
-    def test_update_account_rejects_wrong_current_password(self):
+    def test_update_account_points_password_changes_at_the_password_endpoint(self):
+        """Silently ignoring the fields would look like a successful change."""
+
         user = User.objects.create_user(email="wrongpw@example.com", password=VALID_PASSWORD)
         self.client.force_authenticate(user)
 
         response = self.client.patch(
             reverse("auth-me"),
-            {"currentPassword": "not-the-password", "newPassword": "brand-new-pass-456"},
+            {"currentPassword": VALID_PASSWORD, "newPassword": "brand-new-pass-456"},
             format="json",
         )
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("auth/password", str(response.data))
+
+        user.refresh_from_db()
+        self.assertTrue(user.check_password(VALID_PASSWORD), "the password must not have changed")
+
+
+class PasswordChangeTests(APITestCase):
+    """Changing a password from inside the app.
+
+    The current password is required even for an authenticated caller: a stolen
+    access token would otherwise be enough to take an account over, locking the
+    real owner out of it.
+    """
+
+    NEW_PASSWORD = "brand-new-pass-456"
+
+    def setUp(self):
+        self.user = User.objects.create_user(email="pw@example.com", password=VALID_PASSWORD)
+
+    def _auth(self, password: str = VALID_PASSWORD) -> str:
+        response = self.client.post(
+            reverse("auth-login"), {"email": self.user.email, "password": password}, format="json"
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        access = response.data["tokens"]["access"]
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {access}")
+        return response.data["tokens"]["refresh"]
+
+    def test_changes_the_password(self):
+        self._auth()
+        response = self.client.post(
+            reverse("auth-password"),
+            {"currentPassword": VALID_PASSWORD, "newPassword": self.NEW_PASSWORD},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password(self.NEW_PASSWORD))
+        self.assertFalse(self.user.check_password(VALID_PASSWORD))
+
+    def test_returns_tokens_that_still_work(self):
+        """The person changing their password must not be signed out by doing so."""
+
+        self._auth()
+        response = self.client.post(
+            reverse("auth-password"),
+            {"currentPassword": VALID_PASSWORD, "newPassword": self.NEW_PASSWORD},
+            format="json",
+        )
+        tokens = response.data["tokens"]
+
+        # The new refresh token is valid…
+        self.client.credentials()
+        refreshed = self.client.post(
+            reverse("auth-refresh"), {"refresh": tokens["refresh"]}, format="json"
+        )
+        self.assertEqual(refreshed.status_code, status.HTTP_200_OK)
+
+        # …and so is the new access token.
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {tokens['access']}")
+        self.assertEqual(self.client.get(reverse("auth-me")).status_code, status.HTTP_200_OK)
+
+    def test_signs_out_other_sessions(self):
+        """The point of changing a password is that someone else might have it.
+
+        Leaving the old refresh token valid for the rest of its 14-day lifetime
+        would defeat that entirely.
+        """
+
+        other_session = self._auth()
+
+        response = self.client.post(
+            reverse("auth-password"),
+            {"currentPassword": VALID_PASSWORD, "newPassword": self.NEW_PASSWORD},
+            format="json",
+        )
+        self.assertGreaterEqual(response.data["otherSessionsSignedOut"], 1)
+
+        self.client.credentials()
+        reuse = self.client.post(
+            reverse("auth-refresh"), {"refresh": other_session}, format="json"
+        )
+        self.assertEqual(reuse.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_rejects_a_wrong_current_password(self):
+        self._auth()
+        response = self.client.post(
+            reverse("auth-password"),
+            {"currentPassword": "not-the-password", "newPassword": self.NEW_PASSWORD},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password(VALID_PASSWORD))
+
+    def test_requires_the_current_password(self):
+        self._auth()
+        response = self.client.post(
+            reverse("auth-password"), {"newPassword": self.NEW_PASSWORD}, format="json"
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password(VALID_PASSWORD))
+
+    def test_enforces_django_password_validators(self):
+        self._auth()
+        response = self.client.post(
+            reverse("auth-password"), {"currentPassword": VALID_PASSWORD, "newPassword": "short"}, format="json"
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password(VALID_PASSWORD))
+
+    def test_rejects_reusing_the_current_password(self):
+        """A "change" that changes nothing is almost always a mistake."""
+
+        self._auth()
+        response = self.client.post(
+            reverse("auth-password"),
+            {"currentPassword": VALID_PASSWORD, "newPassword": VALID_PASSWORD},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_requires_authentication(self):
+        response = self.client.post(
+            reverse("auth-password"),
+            {"currentPassword": VALID_PASSWORD, "newPassword": self.NEW_PASSWORD},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password(VALID_PASSWORD))
+
+    def test_the_old_password_no_longer_signs_in(self):
+        self._auth()
+        self.client.post(
+            reverse("auth-password"),
+            {"currentPassword": VALID_PASSWORD, "newPassword": self.NEW_PASSWORD},
+            format="json",
+        )
+        self.client.credentials()
+
+        old = self.client.post(
+            reverse("auth-login"), {"email": self.user.email, "password": VALID_PASSWORD}, format="json"
+        )
+        self.assertEqual(old.status_code, status.HTTP_400_BAD_REQUEST)
+
+        new = self.client.post(
+            reverse("auth-login"), {"email": self.user.email, "password": self.NEW_PASSWORD}, format="json"
+        )
+        self.assertEqual(new.status_code, status.HTTP_200_OK)
 
 
 class RegistrationGateTests(APITestCase):

@@ -333,6 +333,21 @@ export const mockApi: ApiSurface = {
       state.profile = { ...state.profile, fullName: state.user.fullName, email: state.user.email }
       return clone(state.user)
     },
+    async changePassword(payload) {
+      await delay(450)
+      if (!payload.currentPassword) {
+        throw new ApiError("Your current password is incorrect.", { status: 400 })
+      }
+      if (payload.newPassword.length < 8) {
+        throw new ApiError("This password is too short. It must contain at least 8 characters.", {
+          status: 400,
+        })
+      }
+      return {
+        tokens: { access: makeToken("mock-access"), refresh: makeToken("mock-refresh") },
+        otherSessionsSignedOut: 1,
+      }
+    },
   },
 
   jobs: {

@@ -18,6 +18,7 @@ import type {
   LoginPayload,
   NotificationSettings,
   Paginated,
+  PasswordChangeResult,
   Preferences,
   Profile,
   PublicConfig,
@@ -132,6 +133,9 @@ export const httpApi: ApiSurface = {
     },
     updateAccount(payload) {
       return apiClient.patch<User>("/auth/me/", payload)
+    },
+    changePassword(payload) {
+      return apiClient.post<PasswordChangeResult>("/auth/password/", payload)
     },
   },
 

@@ -114,19 +114,50 @@ class AccountUpdateSerializer(serializers.Serializer):
         return email
 
     def validate(self, attrs: dict) -> dict:
-        user: User = self.context["request"].user
-        new_password = attrs.get("newPassword")
-
-        if new_password:
-            current = attrs.get("currentPassword") or ""
-            if not user.check_password(current):
-                raise serializers.ValidationError({"currentPassword": ["Your current password is incorrect."]})
-            try:
-                password_validation.validate_password(new_password, user)
-            except DjangoValidationError as exc:
-                raise serializers.ValidationError({"newPassword": list(exc.messages)}) from exc
-
+        # Changing a password is a security action with consequences beyond this
+        # record — it signs other devices out and reissues tokens — so it has its
+        # own endpoint. Silently ignoring these fields would let a caller believe
+        # the password had changed when it had not.
+        if attrs.get("newPassword") or attrs.get("currentPassword"):
+            raise serializers.ValidationError(
+                {
+                    "newPassword": [
+                        "Use POST /api/auth/password/ to change your password."
+                    ]
+                }
+            )
         return attrs
+
+
+class PasswordChangeSerializer(serializers.Serializer):
+    """Change the signed-in user's password.
+
+    The current password is required even though the caller is already
+    authenticated. An access token can be stolen — from a shared machine, an
+    unlocked laptop, a copied header — and without this check the holder could
+    set a new password and lock the real owner out of their own account.
+    """
+
+    currentPassword = serializers.CharField(write_only=True, trim_whitespace=False)
+    newPassword = serializers.CharField(write_only=True, trim_whitespace=False)
+
+    def validate_currentPassword(self, value: str) -> str:  # noqa: N802 - camelCase is the API contract
+        user: User = self.context["request"].user
+        if not user.check_password(value):
+            raise serializers.ValidationError("Your current password is incorrect.")
+        return value
+
+    def validate_newPassword(self, value: str) -> str:  # noqa: N802
+        user: User = self.context["request"].user
+        if user.check_password(value):
+            raise serializers.ValidationError(
+                "Your new password must be different from your current one."
+            )
+        try:
+            password_validation.validate_password(value, user)
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError(list(exc.messages)) from exc
+        return value
 
 
 # --------------------------------------------------------------------------- #

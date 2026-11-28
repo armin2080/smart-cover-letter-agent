@@ -9,7 +9,13 @@ import {
 } from "react"
 import { tokenStore } from "../lib/storage"
 import { api, isMockMode } from "../services/api"
-import type { AccountUpdate, LoginPayload, RegisterPayload, User } from "../types/api"
+import type {
+  AccountUpdate,
+  LoginPayload,
+  PasswordChangePayload,
+  RegisterPayload,
+  User,
+} from "../types/api"
 
 export type AuthStatus = "loading" | "authenticated" | "anonymous"
 
@@ -22,6 +28,8 @@ interface AuthContextValue {
   register(payload: RegisterPayload): Promise<void>
   logout(): Promise<void>
   updateAccount(payload: AccountUpdate): Promise<void>
+  /** Change the password and swap in the replacement session tokens. */
+  changePassword(payload: PasswordChangePayload): Promise<{ otherSessionsSignedOut: number }>
   /** Record that the guided tour was finished or skipped. */
   markTourCompleted(): Promise<void>
 }
@@ -103,6 +111,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [])
 
   /**
+   * Change the password.
+   *
+   * The backend signs every other session out and returns a fresh token pair
+   * for this one. Storing those tokens is what keeps the person who just
+   * changed their password from being thrown out of the app by their own
+   * security action.
+   */
+  const changePassword = useCallback(async (payload: PasswordChangePayload) => {
+    const result = await api.auth.changePassword(payload)
+    tokenStore.set(result.tokens)
+    return { otherSessionsSignedOut: result.otherSessionsSignedOut }
+  }, [])
+
+  /**
    * Mark the guided tour as seen (finished or skipped).
    *
    * Updates the cached user so the tour does not reappear on the next
@@ -127,9 +149,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       register,
       logout,
       updateAccount,
+      changePassword,
       markTourCompleted,
     }),
-    [user, status, login, register, logout, updateAccount, markTourCompleted],
+    [user, status, login, register, logout, updateAccount, changePassword, markTourCompleted],
   )
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>

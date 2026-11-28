@@ -15,6 +15,8 @@ import type {
   ManualImportPayload,
   NotificationSettings,
   Paginated,
+  PasswordChangePayload,
+  PasswordChangeResult,
   Preferences,
   Profile,
   ProviderStatus,
@@ -57,6 +59,9 @@ export interface ApiSurface {
     logout(): Promise<void>
     me(opts?: RequestOpts): Promise<User>
     updateAccount(payload: AccountUpdate): Promise<User>
+    /** Change the signed-in user's password. Returns replacement tokens for
+     *  this session; other sessions are signed out. */
+    changePassword(payload: PasswordChangePayload): Promise<PasswordChangeResult>
   }
 
   jobs: {

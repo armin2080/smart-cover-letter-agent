@@ -381,11 +381,22 @@ export interface NotificationSettings {
   searchFailures: boolean
 }
 
+/** Account details. Password changes go through `changePassword` instead,
+ *  because they sign other sessions out and reissue tokens. */
 export interface AccountUpdate {
   fullName?: string
   email?: string
-  currentPassword?: string
-  newPassword?: string
+}
+
+export interface PasswordChangePayload {
+  currentPassword: string
+  newPassword: string
+}
+
+export interface PasswordChangeResult {
+  tokens: AuthTokens
+  /** How many other sessions were signed out by the change. */
+  otherSessionsSignedOut: number
 }
 
 /* -------------------------------------------------------------------------- */

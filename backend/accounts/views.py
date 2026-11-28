@@ -13,6 +13,7 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.tokens import RefreshToken
+from rest_framework_simplejwt.token_blacklist.models import OutstandingToken
 from rest_framework_simplejwt.views import TokenRefreshView
 
 from config.serializers import EmptySerializer, LogoutSerializer, PublicConfigSerializer
@@ -37,6 +38,7 @@ from .serializers import (
     CvDocumentSerializer,
     LoginSerializer,
     NotificationSettingsSerializer,
+    PasswordChangeSerializer,
     PreferencesSerializer,
     ProfileSerializer,
     ProfileSectionSerializer,
@@ -55,6 +57,27 @@ def auth_payload(user: User, request=None) -> dict:
         "user": UserSerializer(user).data,
         "tokens": {"access": str(refresh.access_token), "refresh": str(refresh)},
     }
+
+
+def revoke_outstanding_tokens(user: User) -> int:
+    """Blacklist every live refresh token belonging to `user`.
+
+    Returns how many were revoked. Access tokens already issued stay valid
+    until they expire (an hour by default) because they are verified by
+    signature and never checked against a table — that is inherent to JWT and
+    worth knowing rather than hiding: after a password change, an attacker's
+    access token keeps working for at most its remaining lifetime, but they can
+    no longer mint new ones.
+    """
+
+    revoked = 0
+    for token in OutstandingToken.objects.filter(user=user):
+        try:
+            RefreshToken(token.token).blacklist()
+            revoked += 1
+        except Exception:  # noqa: BLE001 - already blacklisted or malformed
+            logger.debug("Skipping token that could not be blacklisted", exc_info=True)
+    return revoked
 
 
 # --------------------------------------------------------------------------- #
@@ -190,14 +213,50 @@ class MeView(APIView):
         if "email" in data:
             user.email = data["email"].lower().strip()
             fields.append("email")
-        if data.get("newPassword"):
-            user.set_password(data["newPassword"])
-            fields.append("password")
 
         if fields:
             user.save(update_fields=[*fields, "updated_at"])
 
         return Response(UserSerializer(user).data)
+
+
+class PasswordChangeView(APIView):
+    """POST /api/auth/password/ — change the signed-in user's password.
+
+    Signs every other session out. A password change is what someone does when
+    they believe a session may be compromised, so leaving the old refresh
+    tokens live for the rest of their 14-day lifetime would defeat the point:
+    the whole reason to change the password is that someone else might have it.
+
+    The current session is not dropped — fresh tokens are returned and the
+    client swaps them in, so the person changing their password is not thrown
+    out mid-action.
+    """
+
+    serializer_class = PasswordChangeSerializer
+    permission_classes = [IsAuthenticated]
+    # Verifying the current password costs the same ~1.5s of CPU as a login, so
+    # this endpoint is as abusable as the login route.
+    throttle_classes = [AuthBurstThrottle]
+
+    def post(self, request):
+        serializer = PasswordChangeSerializer(data=request.data, context={"request": request})
+        serializer.is_valid(raise_exception=True)
+
+        user = request.user
+        user.set_password(serializer.validated_data["newPassword"])
+        user.save(update_fields=["password", "updated_at"])
+
+        revoked = revoke_outstanding_tokens(user)
+
+        # Issued after the revocation, so these are the only valid tokens left.
+        tokens = auth_payload(user)["tokens"]
+        return Response(
+            {
+                "tokens": tokens,
+                "otherSessionsSignedOut": revoked,
+            }
+        )
 
 
 # --------------------------------------------------------------------------- #
